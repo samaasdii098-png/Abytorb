@@ -6,7 +6,6 @@ on:
     branches: [ main ]
     paths:
       - 'QFC-Source/**'
-      - '.github/workflows/build-abytorb-vip.yml'
 
 permissions:
   contents: read
@@ -18,47 +17,69 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Locate project
+      - name: Verify source layout
         shell: pwsh
         run: |
           $project = "QFC-Source/QFC-CDMA_Slayed.csproj"
-          if (-not (Test-Path $project)) {
-            throw "Source project missing: $project. Upload the corrected ABYTORB VIP source package first."
+          $required = @(
+            "QFC-Source/Assets/ABYTORB.ico",
+            "QFC-Source/lib/AndroidLib.dll",
+            "QFC-Source/lib/cdmaDevLib.dll",
+            "QFC-Source/lib/winAPIcom.dll",
+            "QFC-Source/lib/Newtonsoft.Json.dll",
+            "QFC-Source/lib/Microsoft.Threading.Tasks.dll"
+          )
+          if (-not (Test-Path $project)) { throw "Missing project: $project" }
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) { throw "Missing required build file: $path" }
           }
 
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
 
-      - name: Setup NuGet
-        uses: NuGet/setup-nuget@v2
-
-      - name: Restore NuGet packages
-        run: nuget restore "QFC-Source/QFC-CDMA_Slayed.csproj" -NonInteractive
+      - name: Restore
+        run: dotnet restore "QFC-Source/QFC-CDMA_Slayed.csproj"
 
       - name: Build Release
         shell: pwsh
         run: |
-          msbuild "QFC-Source/QFC-CDMA_Slayed.csproj" /m /t:Build /p:Configuration=Release /p:Platform="AnyCPU" /verbosity:minimal
-          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed with exit code $LASTEXITCODE" }
+          dotnet build "QFC-Source/QFC-CDMA_Slayed.csproj" --configuration Release --no-restore -p:PlatformTarget=AnyCPU -p:UseSharedCompilation=false
+          if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 
-      - name: Package portable application
+      - name: Verify EXE and runtime dependencies
         shell: pwsh
         run: |
-          $out = "QFC-Source/bin/Release"
-          if (-not (Test-Path $out)) { throw "Release output folder not found: $out" }
-          $exe = Get-ChildItem $out -Filter "*.exe" -File | Select-Object -First 1
-          if (-not $exe) { throw "Build completed but no EXE was found in $out" }
+          $out = "QFC-Source/bin/Release/net452"
+          $exe = Join-Path $out "ABYTORB VIP.exe"
+          if (-not (Test-Path $exe)) { throw "Expected EXE not found: $exe" }
+          $required = @("AndroidLib.dll","cdmaDevLib.dll","winAPIcom.dll","Newtonsoft.Json.dll","Microsoft.Threading.Tasks.dll")
+          foreach ($name in $required) {
+            if (-not (Test-Path (Join-Path $out $name))) { throw "Missing runtime dependency: $name" }
+          }
+
+      - name: Package portable release
+        shell: pwsh
+        run: |
+          $out = "QFC-Source/bin/Release/net452"
           New-Item -ItemType Directory -Force -Path "dist/ABYTORB-VIP" | Out-Null
           Copy-Item "$out/*" "dist/ABYTORB-VIP/" -Recurse -Force
+          if (Test-Path "RELEASE-NOTES-AR.txt") {
+            Copy-Item "RELEASE-NOTES-AR.txt" "dist/ABYTORB-VIP/"
+          }
+          Get-ChildItem "dist/ABYTORB-VIP" -File |
+            Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $([IO.Path]::GetFileName($_.Path))" } |
+            Set-Content "dist/SHA256SUMS.txt" -Encoding ASCII
           Compress-Archive -Path "dist/ABYTORB-VIP/*" -DestinationPath "dist/ABYTORB-VIP-PORTABLE.zip" -Force
-          Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List | Out-File "dist/ABYTORB-VIP-SHA256.txt"
 
-      - name: Upload build artifacts
+      - name: Upload verified build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ABYTORB-VIP-Windows-Release
           path: |
             dist/ABYTORB-VIP-PORTABLE.zip
-            dist/ABYTORB-VIP-SHA256.txt
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
