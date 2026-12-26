@@ -1,0 +1,64 @@
+name: ABYTORB VIP - Windows Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'QFC-Source/**'
+      - '.github/workflows/build-abytorb-vip.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Locate project
+        shell: pwsh
+        run: |
+          $project = "QFC-Source/QFC-CDMA_Slayed.csproj"
+          if (-not (Test-Path $project)) {
+            throw "Source project missing: $project. Upload the corrected ABYTORB VIP source package first."
+          }
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Restore NuGet packages
+        run: nuget restore "QFC-Source/QFC-CDMA_Slayed.csproj" -NonInteractive
+
+      - name: Build Release
+        shell: pwsh
+        run: |
+          msbuild "QFC-Source/QFC-CDMA_Slayed.csproj" /m /t:Build /p:Configuration=Release /p:Platform="AnyCPU" /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild failed with exit code $LASTEXITCODE" }
+
+      - name: Package portable application
+        shell: pwsh
+        run: |
+          $out = "QFC-Source/bin/Release"
+          if (-not (Test-Path $out)) { throw "Release output folder not found: $out" }
+          $exe = Get-ChildItem $out -Filter "*.exe" -File | Select-Object -First 1
+          if (-not $exe) { throw "Build completed but no EXE was found in $out" }
+          New-Item -ItemType Directory -Force -Path "dist/ABYTORB-VIP" | Out-Null
+          Copy-Item "$out/*" "dist/ABYTORB-VIP/" -Recurse -Force
+          Compress-Archive -Path "dist/ABYTORB-VIP/*" -DestinationPath "dist/ABYTORB-VIP-PORTABLE.zip" -Force
+          Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List | Out-File "dist/ABYTORB-VIP-SHA256.txt"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ABYTORB-VIP-Windows-Release
+          path: |
+            dist/ABYTORB-VIP-PORTABLE.zip
+            dist/ABYTORB-VIP-SHA256.txt
+          if-no-files-found: error
+          retention-days: 14
